@@ -1,0 +1,17 @@
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.onnx
+.env
+.env.*
+__pycache__/
+*.py[cod]
+*.log
+results/
+.venv/
+*.raw
+config.json
+/models/
+/f80/src/fenix_gpu/fenix.cubin

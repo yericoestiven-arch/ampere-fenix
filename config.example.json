@@ -1,0 +1,12 @@
+{
+  "weights": "models/model.safetensors",
+  "checkpoint": "models/checkpoint",
+  "mtp": "models/mtp-gemma-4-E2B-it-Q8_0.gguf",
+  "aux": "models",
+  "nvrtc": "libnvrtc.so.13",
+  "port": 8755,
+  "context": 512,
+  "max_tokens": 512,
+  "default_tokens": 256,
+  "max_body_bytes": 24000
+}
