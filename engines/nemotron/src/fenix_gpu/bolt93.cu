@@ -162,6 +162,7 @@ KERNEL void ple_mix(float *proj, const H *row, int n) {
     if(i<n) proj[i]=(proj[i]+16.f*half_to_float(row[i]))*0.7071067811865475f;
 }
 KERNEL void gelu_mul(float *g,const float *u,int width,int stride,int off,int n) {
+    g+=blockIdx.y*width; u+=blockIdx.y*stride;
     int i=IDX;
     if(i>=n) return;
     float v=g[i];
@@ -180,6 +181,7 @@ KERNEL void repair(float *key,float *value,int pos,int d,int cap){
 KERNEL void setPos(int p){ currentPos=p; }
 KERNEL void prepare(float *q,const float *k,const float *v,const float *qw,const float *kw,
                     float *kc,float *vc,int d,int cap,int pos,int own) {
+    int row=blockIdx.y; q+=row*8*d; if(own){k+=row*2*d; v+=row*2*d;} pos-=row;
     if(pos<0)pos=currentPos-1-pos;
     int t=threadIdx.x,h=blockIdx.x%(own?12:8),tok=blockIdx.x/(own?12:8);
     bool query=h<8, val=h>=10;
@@ -238,7 +240,7 @@ template<int d> __device__ __forceinline__ void attend(const float* q,const floa
     }
 }
 
-#define ATTN(N) KERNEL void attention##N(const float* q,const float* kc,const float* vc,float* out,int cap,int pos,int local){ attend<N>(q,kc,vc,out,cap,pos,local); }
+#define ATTN(N) KERNEL void attention##N(const float* q,const float* kc,const float* vc,float* out,int cap,int pos,int local){ int row=blockIdx.y; attend<N>(q+row*8*N,kc,vc,out+row*8*N,cap,pos-row,local); }
 ATTN(256) ATTN(512)
 __device__ float q8(const B*p,int i){
  p+=34*(i/32);return half_to_float(*(const H*)p)*((const signed char*)p)[2+i%32];
@@ -298,6 +300,7 @@ KERNEL void bolt_mv(const B*w,const float*x,float*y,int k,int typ){
  s=sum32(s);if(!l)y[r]=s;
 }
 KERNEL void bolt_norm(const float*x,const float*w,float*y,int n,const float*res,const float*scalar,float scale){
+    int offset=blockIdx.y*gridDim.x*n; x+=offset; y+=offset; if(res) res+=offset;
  int t=threadIdx.x,b=blockIdx.x*n;float ss=0;
  for(int i=t;i<n;i+=256)ss+=x[b+i]*x[b+i];
  float a=rsqrtf(reduce(ss)/n+(n==256 && gridDim.x==42?.00256f:1.e-6f));
@@ -397,6 +400,7 @@ KERNEL void pack90(const H*src,U*dst,int k,int n,int start,int eight){
  if(l<4)dst[tile*128+((z%8)*4+l)*4+row%4]=word;
 }
 KERNEL void joint90(const float*x,const float*w,const float*res,float*y,const float*after,float*z){
+    int offset=blockIdx.y*2560; x+=offset; res+=offset; y+=offset; z+=offset;
  int t=threadIdx.x;
  float a[10],ss=0;
  #pragma unroll
@@ -711,3 +715,776 @@ KERNEL void half4(const U*w,const float*s,const float*x,float*y,int k,int n){hal
 
 KERNEL void equal93(const U*x,const U*y,U*err,int n){if(IDX<n && x[IDX]!=y[IDX])atomicAdd(err,1);}
 KERNEL void seed93(float*x){x[IDX]=float(int((IDX*731)%1999)-999)/300.f;}
+
+// SM87: una urdimbre de 32 hilos por centroide, descarte al salir del top 32.
+KERNEL void choose103(const float* score,const long long* order,int* ids,int limit,U* errors){
+ int row=IDX/32, lane=threadIdx.x%32;
+ float x=score[row];
+ if(!isfinite(x)){if(!lane)atomicAdd(errors,1u);return;}
+ int rank=0;
+ for(int i=lane;i<2048;i+=32){
+   float y=score[i];
+   rank+=__popc(__ballot_sync(0xffffffffu,y>x || (y==x && i<row)));
+   if(rank>=limit/128)return;
+ }
+ for(int j=lane;j<128;j+=32){
+   long long id=order[row*128+j];
+   if(id<0 || id>=262144){atomicAdd(errors,1u);id=0;}
+   ids[rank*128+j]=int(id);
+ }
+}
+
+// F105: contexto lineal de hasta cap posiciones, sin ramas ni anillo.
+// Cada fila Y es una propuesta causal. Mantener el orden de las sumas de F104.
+template<int D> __device__ __forceinline__ void linear105(
+ const float* __restrict__ q,const float* __restrict__ k,const float* __restrict__ v,
+ float* __restrict__ out,int cap,int pos,int local){
+ extern __shared__ float logits[];
+ const int t=threadIdx.x, lane=t&31, head=blockIdx.x;
+ const int end=currentPos-pos+int(blockIdx.y);
+ const int first=local?max(0,end-512):0;
+ const int n=end-first;
+ const int group=head/(gridDim.x==4?2:4);
+ const int offset=(group*cap+first)*D;
+ k+=offset; v+=offset;
+ const int base=(int(blockIdx.y)*8+head)*D;
+ float query[D/32];
+ #pragma unroll
+ for(int i=0;i<D/32;i++)query[i]=q[base+lane+32*i];
+ float top=-3.4e38f;
+ #pragma unroll 2
+ for(int j=t/32;j<n;j+=D/32){
+   float a=0;
+   #pragma unroll
+   for(int i=0;i<D/32;i++)a+=query[i]*k[j*D+lane+32*i];
+   a=sum32(a);
+   if(!lane)logits[j]=a;
+   top=fmaxf(top,a);
+ }
+ top=reduce(top,true);
+ float sum=0;
+ for(int j=t;j<n;j+=D){
+   float a=expf(logits[j]-top);logits[j]=a;sum+=a;
+ }
+ float inv=1.f/reduce(sum);
+ for(int j=t;j<n;j+=D)logits[j]*=inv;
+ __syncthreads();
+ float result=0;
+ #pragma unroll 16
+ for(int j=0;j<n;j++)result+=logits[j]*v[j*D+t];
+ out[base+t]=result;
+}
+#define FAST105(D) KERNEL void fast105_##D(const float*q,const float*k,const float*v,float*out,int cap,int pos,int local){linear105<D>(q,k,v,out,cap,pos,local);}
+FAST105(256) FAST105(512)
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void tile106(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 2
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcs(((const uint4*)tile)+lane);
+        uint2 scales=__ldcs(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=4;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void tile2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){tile106<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void tile2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){tile106<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void tile2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){tile106<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void tile2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){tile106<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void tile10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){tile106<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void tile10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){tile106<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void tile10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){tile106<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void tile10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){tile106<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void stream106(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 1
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcs(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=5;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void stream2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){stream106<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void stream2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){stream106<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void stream2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){stream106<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void stream2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){stream106<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void stream10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){stream106<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void stream10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){stream106<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void stream10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){stream106<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void stream10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){stream106<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void tri106(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 1
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcs(((const uint4*)tile)+lane);
+        uint2 scales=__ldcs(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=3;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void tri2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){tri106<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void tri2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){tri106<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void tri2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){tri106<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void tri2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){tri106<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void tri10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){tri106<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void tri10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){tri106<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void tri10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){tri106<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void tri10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){tri106<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void duo106(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 2
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcs(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=5;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void duo2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){duo106<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void duo2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){duo106<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void duo2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){duo106<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void duo2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){duo106<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void duo10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){duo106<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void duo10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){duo106<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void duo10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){duo106<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void duo10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){duo106<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void hot110(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 2
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldg(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=5;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void hot2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){hot110<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void hot2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){hot110<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void hot2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){hot110<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void hot2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){hot110<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void hot10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){hot110<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void hot10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){hot110<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void hot10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){hot110<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void hot10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){hot110<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void cold110(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 2
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcg(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=5;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void cold2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){cold110<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void cold2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){cold110<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void cold2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){cold110<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void cold2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){cold110<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void cold10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){cold110<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void cold10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){cold110<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void cold10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){cold110<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void cold10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){cold110<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void late110(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 2
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldlu(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=5;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void late2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){late110<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void late2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){late110<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void late2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){late110<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void late2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){late110<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void late10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){late110<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void late10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){late110<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void late10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){late110<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void late10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){late110<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void keep110(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 1
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldg(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=5;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void keep2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){keep110<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void keep2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){keep110<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void keep2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){keep110<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void keep2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){keep110<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void keep10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){keep110<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void keep10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){keep110<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void keep10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){keep110<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void keep10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){keep110<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void bypass110(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 1
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcg(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=5;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void bypass2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){bypass110<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void bypass2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){bypass110<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void bypass2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){bypass110<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void bypass2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){bypass110<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void bypass10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){bypass110<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void bypass10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){bypass110<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void bypass10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){bypass110<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void bypass10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){bypass110<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void alt110(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 2
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcs(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=4;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void alt2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){alt110<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void alt2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){alt110<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void alt2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){alt110<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void alt2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){alt110<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void alt10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){alt110<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void alt10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){alt110<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void alt10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){alt110<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void alt10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){alt110<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void short110(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 1
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcs(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=4;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void short2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){short110<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void short2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){short110<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void short2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){short110<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void short2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){short110<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void short10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){short110<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void short10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){short110<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void short10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){short110<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void short10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){short110<4,10240>(w,s,x,y,n,IDX/32);}
+
+template<int W,int k,bool local=false> __device__ __forceinline__ void deep110(const U *w,const float *s,const float *x,
+                                   float *y,int n,int row) {
+    row*=4;
+    if(row>=n)return;
+    int lane=threadIdx.x&31;
+    const U* scalesBase=w+n*(k/8)+(row/4)*(k/256)*16;
+    w+=(row/4)*(k/256)*128;
+    float acc[W][4]={};
+    #pragma unroll 4
+    for(int c=0;c<k;c+=256){
+        const U* tile=w+(c/256)*128;
+        uint4 v=__ldcs(((const uint4*)tile)+lane);
+        uint2 scales=__ldg(((const uint2*)(scalesBase+(c/256)*16))+lane/4);
+        U bits[4]={v.x,v.y,v.z,v.w};
+        float scale[4]={half_to_float(scales.x),half_to_float(scales.x>>16),half_to_float(scales.y),half_to_float(scales.y>>16)};
+        float xx[W][8];
+        #pragma unroll
+        for(int t=0;t<W;t++){
+            const float4* p=(const float4*)(x+t*k+c+(lane/4)*32+(lane%4)*4);
+            float4 f=__ldg(p),h=__ldg(p+4);
+            xx[t][0]=f.x;xx[t][1]=f.y;xx[t][2]=f.z;xx[t][3]=f.w;
+            xx[t][4]=h.x;xx[t][5]=h.y;xx[t][6]=h.z;xx[t][7]=h.w;
+        }
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float partial[W]={};
+            #pragma unroll
+            for(int u=0;u<8;u++){
+                constexpr int group=5;
+                int shift=4*(u%group);
+                U base=(150u-shift)<<23;
+                U aligned=bits[j]>>(4*(u/group)*group);
+                float r=__uint_as_float(base|(aligned&(15u<<shift)))-__uint_as_float(base|(8u<<shift));
+                #pragma unroll
+                for(int t=0;t<W;t++) partial[t]=__fmaf_rn(r,xx[t][u],partial[t]);
+            }
+            #pragma unroll
+            for(int t=0;t<W;t++)acc[t][j]=__fmaf_rn(partial[t],scale[j],acc[t][j]);
+        }
+    }
+    #pragma unroll
+    for(int t=0;t<W;t++){
+        #pragma unroll
+        for(int j=0;j<4;j++){
+            float a=sum32(acc[t][j]);
+            if(!lane)y[local?t*16+4*(threadIdx.x/32)+j:t*n+row+j]=a;
+        }
+    }
+}
+KERNEL void deep2560_1(const U*w,const float*s,const float*x,float*y,int k,int n){deep110<1,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void deep2560_2(const U*w,const float*s,const float*x,float*y,int k,int n){deep110<2,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void deep2560_3(const U*w,const float*s,const float*x,float*y,int k,int n){deep110<3,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void deep2560_4(const U*w,const float*s,const float*x,float*y,int k,int n){deep110<4,2560>(w,s,x,y,n,IDX/32);}
+KERNEL void deep10240_1(const U*w,const float*s,const float*x,float*y,int k,int n){deep110<1,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void deep10240_2(const U*w,const float*s,const float*x,float*y,int k,int n){deep110<2,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void deep10240_3(const U*w,const float*s,const float*x,float*y,int k,int n){deep110<3,10240>(w,s,x,y,n,IDX/32);}
+KERNEL void deep10240_4(const U*w,const float*s,const float*x,float*y,int k,int n){deep110<4,10240>(w,s,x,y,n,IDX/32);}
+
+// Compartir la proyección BF16 de las 42 capas entre candidatos. Mantener la acumulación FP32.
+template<int W> __device__ __forceinline__ void ple110(const H* __restrict__ w, const float* __restrict__ x,float* __restrict__ y){
+ const int row=IDX/32,lane=threadIdx.x&31;
+ float s[W]={};
+ #pragma unroll 8
+ for(int j=lane;j<2560;j+=32){
+  float v=bf(w[row*2560+j]);
+  #pragma unroll
+  for(int t=0;t<W;t++)s[t]=__fmaf_rn(x[t*2560+j],v,s[t]);
+ }
+ #pragma unroll
+ for(int t=0;t<W;t++){float a=sum32(s[t]);if(!lane)y[t*10752+row]=a;}
+}
+#define PLE110(W) KERNEL void ple110_##W(const H*w,const float*x,float*y,int k,int typ){ple110<W>(w,x,y);}
+PLE110(1) PLE110(2) PLE110(3) PLE110(4)

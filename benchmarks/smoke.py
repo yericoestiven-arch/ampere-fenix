@@ -1,4 +1,4 @@
-"""Verifica el servicio F100 local. Cambia de modelo y al final restaura la selección inicial."""
+"""Verifica el servicio F110 local. Cambia de modelo y al final restaura la selección inicial."""
 import json, re
 from pathlib import Path
 from urllib import request, error
@@ -10,10 +10,10 @@ def health():
         return json.load(r)
 
 state=health()
-assert state["backend"]=="Fénix F100" and not state["busy"]
+assert state["backend"]=="Fénix F110" and not state["busy"]
 initial=state["model"]
 with request.urlopen(url+"/") as r:
-    assert "F100" in r.read().decode()
+    assert "F110" in r.read().decode()
     nonce=re.search(r"script-src 'nonce-([^']+)'",r.headers["Content-Security-Policy"])[1]
 
 def chat(model,n=128,token=nonce):

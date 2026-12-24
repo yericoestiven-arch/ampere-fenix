@@ -1,4 +1,4 @@
-"""Fénix F100. Un servidor local y un único trabajador CUDA a la vez."""
+"""Fénix F110. Un servidor local y un único trabajador CUDA a la vez."""
 import argparse
 import os
 import sys
@@ -35,7 +35,7 @@ def main():
     try:
         router.select(CFG["default_model"])
         with ThreadingHTTPServer(("127.0.0.1",port),make_handler(router,port)) as server:
-            print(f"Fénix F100 · http://127.0.0.1:{port}",flush=True)
+            print(f"Fénix F110 · http://127.0.0.1:{port}",flush=True)
             server.serve_forever()
     finally:
         router.close()

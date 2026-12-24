@@ -1,70 +1,71 @@
-# Fénix F100
+# Fénix · F110
 
-Chat local y motor de inferencia CUDA para Jetson Orin Nano Super SM87. Gemma 4 E2B y Nemotron 3.5 Bolt E4B comparten una web, una API, el control CUDA y un archivo de configuración. Solo un modelo está residente a la vez. El selector cambia el motor al enviar el siguiente mensaje y mantiene el historial visible. Cambiar de modelo implica esperar a que se carguen los pesos.
+Motor de inferencia CUDA y chat local para **NVIDIA Jetson Orin Nano Super de 8 GB (SM87)**. Genera texto con Nemotron 3.5 Bolt E4B o Gemma 4 E2B. Ejecuta un modelo principal a la vez y libera su memoria al cambiar de motor.
 
-| Identificador | Motor | Capas GPU | Asistente |
-|---|---|---:|---|
-| gemma | Gemma 4 E2B QAT INT4-G32 | 35 | MTP E2B Q8_0 |
-| nemotron | Bolt E4B desde BF16 a INT4-G32 | 42 | Gemma E4B con verificación por Bolt |
+[Descargar el código de F110](https://github.com/yericoestiven-arch/ampere-fenix/archive/refs/tags/v0.110.0.zip) · [Configuración](docs/configuracion.md) · [Resultados y método](benchmarks/SM87.md) · [Licencia MIT](LICENSE)
 
-Ambos admiten hasta 4096 tokens de entrada y 2048 de salida. Por defecto se generan hasta 1024. La aplicación recorta turnos anteriores para encajar el historial y avisa al hacerlo. Los pesos de las proyecciones se mantienen en GPU. Las tablas de entrada se leen por filas bajo demanda.
+| Motor | Capas en CUDA | Cómo se prepara |
+|---|---:|---|
+| Nemotron 3.5 Bolt E4B | 42 | Ruta recomendada. Fénix convierte los pesos BF16 a INT4 por grupos de 32 al cargar. |
+| Gemma 4 E2B | 35 | Requiere pesos ya convertidos y archivos auxiliares. Consulta las [limitaciones de Gemma](docs/configuracion.md#gemma-4-e2b). |
 
-## Instalación en la Jetson
+**La descarga contiene el motor y la interfaz.** Los pesos, asistentes y tokenizadores se obtienen por separado y están sujetos a sus propias condiciones. Esta versión es experimental, específica para SM87. No se ha validado en otras GPU ni ofrece inferencia por CPU.
 
-Usa Linux ARM64, Python 3.12, el controlador CUDA y NVRTC 13.2 con sus bibliotecas auxiliares. El sistema de prueba tiene 8 GB compartidos. Deja unos 5 GiB disponibles antes de cargar Bolt. Desde la raíz del repositorio ejecuta
+## Inicio rápido con Nemotron
 
-~~~bash
+Entorno probado en Linux ARM64 con Python 3.12, controlador CUDA compatible y NVRTC 13.2 con sus bibliotecas auxiliares. Deja unos 5 GiB de memoria compartida disponibles y al menos 17 GB de disco para los archivos del modelo, además del entorno Python. La descarga puede necesitar espacio adicional de caché.
+
+### 1. Instala el entorno
+
+Si descargaste el ZIP, descomprímelo, abre una terminal en la carpeta que contiene `fenix.py` y omite las dos primeras líneas.
+
+```bash
+git clone --branch v0.110.0 https://github.com/yericoestiven-arch/ampere-fenix.git
+cd ampere-fenix
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install tokenizers==0.22.2
+python -m pip install -r requirements.txt
 cp -n config.example.json config.json
-~~~
+```
 
-Edita solo la copia local de [config.example.json](config.example.json). Las rutas relativas parten de la raíz. Los pesos y datos de configuración privados se mantienen fuera de Git. Las revisiones de modelos y archivos auxiliares deben coincidir con las que espera el motor.
+### 2. Obtén los archivos del modelo
 
-| Clave | Contenido |
+Revisa las condiciones de [NVIDIA Bolt BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16) y del [asistente Gemma E4B](https://huggingface.co/google/gemma-4-E4B-it-assistant). Si el proveedor exige acceso, solicítalo en su página e inicia sesión con `hf auth login` antes de descargar.
+
+```bash
+python -m pip install huggingface_hub
+python tools/prepare_bolt.py --download
+```
+
+Esta utilidad opcional obtiene tres archivos de revisiones fijas en las rutas de la plantilla y comprueba su SHA-256. Si ya los tienes, ajusta `config.json` y ejecuta `python tools/prepare_bolt.py` para comprobarlos sin descargar nada. La [guía de configuración](docs/configuracion.md) detalla las rutas y los errores frecuentes.
+
+### 3. Compila y abre el chat
+
+```bash
+python fenix.py build --model nemotron
+python fenix.py check --model nemotron
+python fenix.py run --model nemotron
+```
+
+Abre [http://127.0.0.1:8755](http://127.0.0.1:8755/) en la Jetson. Espera a que aparezca «GPU conectada» y envía un mensaje. El [estado del servidor](http://127.0.0.1:8755/health) indica el modelo residente. Usa Ctrl+C para terminar. El servidor solo escucha en la interfaz local. No lo expongas a Internet.
+
+## Rendimiento medido
+
+En la Jetson de prueba, F110 generó **38,17 tokens/s** en el conjunto de diez respuestas de Nemotron. F106 alcanzó 37,52 en la misma tanda. La prueba de cálculo promedió 46,69 y una respuesta de 128 tokens en el chat web dio 29,21. La velocidad depende del texto, la temperatura y la aceptación de las propuestas.
+
+El tiempo hasta el primer token se mide aparte. Los 1.207 tokens evaluados coincidieron con F106. La comparación cubre esas consultas y no demuestra precisión general. Consulta [el protocolo](benchmarks/SM87.md) y [las mediciones por consulta](benchmarks/report106.json).
+
+## Cómo funciona
+
+El asistente propone hasta tres tokens adicionales. El modelo principal los verifica en una pasada y solo acepta el prefijo coincidente. F110 comparte una proyección BF16 entre candidatos y selecciona las operaciones INT4 según el tamaño de cada matriz. Las proyecciones permanecen en GPU. Las tablas de entrada se leen por filas bajo demanda.
+
+| Directorio | Qué encontrarás |
 |---|---|
-| default_model | nemotron o gemma |
-| port | Puerto de loopback, 8755 por defecto |
-| nvrtc | Nombre o ruta completa de libnvrtc.so.13 |
-| checkpoint | Carpeta del [checkpoint Gemma E2B](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-unquantized). Ambos motores usan tokenizer.json. Gemma también necesita config.json y generation_config.json |
-| weights | model.safetensors de Gemma preparado en el formato específico de Fénix QAT INT4-G32 |
-| mtp | Asistente Gemma E2B mtp-gemma-4-E2B-it-Q8_0.gguf de 97.817.696 bytes |
-| aux | Carpeta con masked_embedding.centroids.weight.raw de 1.048.576 bytes y masked_embedding.token_ordering.raw de 2.097.152 bytes del asistente E2B |
-| bolt | [Pesos BF16 de NVIDIA](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16/tree/45cdd367821cb229f1484dfa665954f738f710dc), archivo model-00001-of-00001.safetensors de 15.882.494.698 bytes |
-| assistant | [Asistente Gemma E4B](https://huggingface.co/google/gemma-4-E4B-it-assistant/tree/8d0031ea8c2109e2b1e86bb9368a4539b537f80a), archivo model.safetensors de 159.138.208 bytes |
-| policy | Parámetros de Nemotron explicados debajo |
+| [core](core/) | Gestión de CUDA, memoria, configuración, mensajes y cambio de modelo |
+| [engines/nemotron](engines/nemotron/) y [engines/gemma4](engines/gemma4/) | Cargadores, generación y kernels propios de cada modelo |
+| [kernels](kernels/) | Binario auxiliar SM87 de Gemma cuya fuente no se incluye |
+| [api](api/) y [web](web/) | Servidor HTTP local y chat |
+| [tools](tools/) | Preparación y comprobación de los archivos de Bolt |
+| [benchmarks](benchmarks/) y [research](research/) | Pruebas, resultados y experimentos históricos |
 
-Mantén las siete posiciones de policy en orden. El perfil validado usa 48000 como umbral de propuesta, desplazamiento 0, 78000 para intentar una tercera propuesta, selección de kernels por forma activada con 1, 72000 para intentar una segunda, entrada agrupada de 4 y búsqueda de repeticiones desactivada con 0. Las confianzas se expresan en cienmilésimas sobre 4096 candidatos. El modelo principal verifica las propuestas. Gemma usa su política MTP específica.
-
-## Compilación y uso
-
-~~~bash
-python fenix.py build
-python fenix.py check
-python fenix.py run
-~~~
-
-Para trabajar con un solo modelo, añade --model gemma o --model nemotron a cada comando. La opción de run elige el inicio. El otro motor sigue disponible si preparaste sus archivos. Si faltan, el selector informa del problema antes de descargar el motor activo. El compilador crea los archivos locales una vez y evita sobrescribirlos. Si vas a recompilar, mueve los anteriores a un respaldo. Si NVRTC no encuentra sus dependencias, configura LD_LIBRARY_PATH en la sesión.
-
-Abre [el chat](http://127.0.0.1:8755/) y consulta [el estado](http://127.0.0.1:8755/health). Al reiniciar, vuelve a cargar la página para renovar la sesión. Usa Ctrl+C para cerrar un servidor iniciado en primer plano. No expongas esta API sin autenticación. El acceso se limita a loopback y se comprueban el origen y el identificador de sesión. La ruta POST /api/chat recibe model, messages y max_tokens y devuelve eventos JSON separados por saltos de línea. Consulta [la prueba de integración](benchmarks/smoke.py) para un cliente local.
-
-Con ambos modelos preparados y el chat libre, ejecuta en otra terminal
-
-~~~bash
-python benchmarks/smoke.py
-~~~
-
-Comprueba respuestas HTTP 400 y 403, generación con ambos modelos y retorno al inicial. Cambia el modelo residente durante la prueba. La tasa excluye la espera al primer token. Los resultados dependen del texto, la temperatura y la carga de la Jetson.
-
-## Organización
-
-- core contiene configuración, validación de conversaciones, selección del motor, compilador NVRTC y control CUDA compartido.
-- engines/gemma4 y engines/nemotron contienen la carga de pesos, los kernels especializados y la generación. Cada trabajador corre en un proceso independiente para liberar el contexto CUDA al cambiar.
-- kernels contiene la proyección auxiliar precompilada para Gemma SM87. Su fuente no está incluida.
-- api y web contienen el servidor local y la interfaz común.
-- benchmarks y research conservan pruebas y notas históricas de [Gemma F80](research/Gemma-F80.md) y [Nemotron F94](research/Nemotron-F94.md).
-
-main contiene la versión unificada validada. develop recibe integraciones. Usa ramas experimental/ para ensayos. Las referencias release/gemma4-f80 y release/nemotron-f94 conservan sus formatos originales. Para revertir, detén F100 y utiliza una copia separada de la rama anterior con su configuración correspondiente.
-
-El código propio se publica bajo [MIT](LICENSE). Los pesos, asistentes y tokenizadores se obtienen por separado bajo sus propias condiciones.
+Para contribuir, revisa [CONTRIBUTING.md](CONTRIBUTING.md). El código propio se distribuye bajo la [licencia MIT](LICENSE).

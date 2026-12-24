@@ -100,13 +100,13 @@ class Device:
         self.pinned.append(p)
         self.reserved+=n
         return p
-    def launch(self,name,grid,threads,*args,shared=0):
+    def launch(self,name,grid,threads,*args,shared=0,lanes=1):
         if name not in self.functions:
             mod=self.modules[int(len(self.modules)>1 and name.startswith("q4_"))]
             self.functions[name]=self.handle('cuModuleGetFunction',mod,name.encode())
         vals=[I(x) if type(x)==int else x for x in args]
         params=(c.c_void_p*len(vals))(*(c.cast(c.byref(a),c.c_void_p) for a in vals))
-        self.call('cuLaunchKernel',self.functions[name],grid,1,1,threads,1,1,
+        self.call('cuLaunchKernel',self.functions[name],grid,lanes,1,threads,1,1,
                   shared,self.stream,params,c.c_void_p())
     def linear(self,name,n,*args):
         self.launch(name,(n+255)//256,256,*args)

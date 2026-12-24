@@ -2,7 +2,7 @@ import ipaddress, json, secrets
 from http.server import BaseHTTPRequestHandler
 from core.settings import ROOT, CFG, MODELS
 from core.prompt import ChatInput, CONTEXT, LIMIT
-LABEL="F100"
+LABEL="F110"
 MAX_BODY=1_048_576
 
 def make_handler(engine, port):

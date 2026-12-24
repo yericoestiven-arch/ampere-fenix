@@ -81,7 +81,7 @@ def run(g):
     mv(pre+'attn_v',h,v)
    g.launch('prepare',12 if own else 8,d//2,q,k,v,w[pre+'attn_q_norm'],w.get(pre+'attn_k_norm',P()),kc,vc,d,cap,-1,int(own))
    if prefill and i==23:return
-   g.launch('attention'+str(d),8,d,q,kc,vc,att,cap,-1,int(local),shared=(512 if d==256 else cap)*4)
+   g.launch('fast105_'+str(d),8,d,q,kc,vc,att,cap,-1,int(local),shared=(512 if d==256 else cap)*4)
    mv(pre+'attn_output',att,tmp)
    if fused:g.launch('joint90',1,256,tmp,w[pre+'post_attention_norm'],x,res,w[pre+'ffn_norm'],h)
    else:
@@ -105,9 +105,13 @@ def run(g):
  real=g.launch
  def batch(width,pre):
   def emit(op,grid,threads,*args,shared=0):
+   if op=='bolt_mv':return real('ple110_'+str(width),grid,threads,*args)
    if op=='vec1':
     label,block=choices[f'{width}:{args[-1]}:{args[-2]}'] if small else ('vec',128)
     return real(label+str(width),grid*128//block,block,*args)
+   # Una fila de bloques por candidato. prepare termina antes de attention.
+   if op in ('bolt_norm','joint90','prepare','fast105_256','fast105_512','gelu_mul'):
+    return real(op,grid,threads,*args,shared=shared,lanes=width)
    for j in range(width):
     vals=[at(a,j) for a in args]
     if op=='prepare' or op.startswith('attention'):vals[-2]=-1-j
@@ -128,7 +132,7 @@ def run(g):
    norm(z,pre+'attn_norm',u,n=256)
    dm(pre+'attn_q',u,qq)
    g.launch('rotate_draft',4,d//2,qq,w[pre+'attn_q_norm'],d,delta)
-   g.launch('attention'+str(d),4,d,qq,kc,vc,aa,cap,-1,int(i<3),shared=(512 if d==256 else cap)*4)
+   g.launch('fast105_'+str(d),4,d,qq,kc,vc,aa,cap,-1,int(i<3),shared=(512 if d==256 else cap)*4)
    dm(pre+'attn_output',aa,o)
    norm(o,pre+'post_attention_norm',z,z,n=256)
    norm(z,pre+'ffn_norm',u,n=256)
@@ -139,7 +143,7 @@ def run(g):
   norm(z,'d.output_norm',u,n=256)
   if project:dm('d.post_projection',u,plus(cat,D*4))
   g.launch('centroid',512,128,w['d.masked_embedding.centroids'],u,sc)
-  g.launch('choose_groups',1,256,sc,w['d.masked_embedding.token_ordering'],ids,4096,g.errors)
+  g.launch('choose103',512,128,sc,w['d.masked_embedding.token_ordering'],ids,4096,g.errors)
   g.launch('rank90',1024,128,w['d.embed_tokens'],u,ids,sc)
   g.launch('pick90',1,256,sc,ids,dout)
  cache=g.buf('rows',512*(D+A)*2)
@@ -153,9 +157,9 @@ def run(g):
     f,off=rows[name];read(f,off+t*n*2,n*2,ptr)
    g.linear('cast90',n,ptr,at(dest,j),n,F(factor))
   tags[slot]=t
- def step(ts,pos,kind):
+ def step(ts,pos,kind,ready=0):
   assert pos+len(ts)<=cap
-  for j,t in enumerate(ts):embed(t,j)
+  for j in range(ready,len(ts)):embed(ts[j],j)
   g.launch('setPos',1,1,pos)
   graphs[compact,kind]()
   if not kind.startswith('pre'):return g.ids(out,len(ts))
@@ -183,7 +187,7 @@ def run(g):
    prompt,n=data[:2]
    threshold,offset,fourth,compact,second,chunk,lookup=data[2] if lab else settings
    tried=accepted=thirds=hits=0
-   if lab:tags[:]=[-1]*512
+   score=0
    if not (1<=len(prompt)<=4096 and 1<=n<=2048):raise ValueError('Límites')
    begin=time.perf_counter()
    for pos in range(0,len(prompt)-1,chunk):
@@ -213,6 +217,7 @@ def run(g):
     if stop or emitted>=n:break
     if emitted%16<4:guard(650000)
     pos=len(prompt)+emitted-1
+    ready=0
     ts=result[-1:]
     if lookup:
      for idx in range(len(history),len(prompt)+emitted):
@@ -225,25 +230,35 @@ def run(g):
        reused+=1
        break
     if len(ts)==1 and emitted+1<n:
+     ready=1
      embed(ts[0],0);copy(cat,x);copy(plus(cat,D*4),at(h,lane))
      g.launch('setPos',1,1,pos-1)
      depth=3 if fourth else 2
      for j in range(depth):
       drafts[1+j if offset<0 else offset,j+1<depth]()
       guess,prob=g.ids(dout,2)
-      if prob<threshold:break
+      bonus=score*3000
+      propose=threshold
+      follow=second if j==0 else fourth
+      if prob<propose-bonus:break
       ts.append(guess)
       if not j:tried+=1
       if j==1:thirds+=1
-      if j+1==depth or emitted+len(ts)>=n or guess in (1,106) or prob<(second if j==0 else fourth):break
-      embed(guess,1);copy(cat,at(x,1))
-    pred=step(ts,pos,('fused','pair','triple','four')[len(ts)-1])
+      if j+1==depth or emitted+len(ts)>=n or guess in (1,106) or prob<follow-bonus:break
+      # Conservar cada fila ya preparada para el verificador CUDA.
+      embed(guess,j+1);copy(cat,at(x,j+1))
+      ready+=1
+    pred=step(ts,pos,('fused','pair','triple','four')[len(ts)-1],ready)
     lane=0
     while lane+1<len(ts) and pred[lane]==ts[lane+1] and pred[lane] not in (1,106):lane+=1
+    if len(ts)>1:
+     score=max(-4,min(4,score+(1 if lane==len(ts)-1 else -1)))
+
     accepted+=int(lane>0);hits+=int(lane>=2)
 
     result.extend(pred[:1+lane])
     if pred[0] not in (1,106):last=time.perf_counter()
+
    g.ok()
    send(type='done',stats=[tried,accepted,thirds,hits,reused],tokens=emitted,tps=round((emitted-1)/(last-first),2) if emitted>1 else None,ttft_s=round(first-begin,3),seconds=round(time.perf_counter()-begin,3),finish='stop' if stop else 'length')
 if __name__=='__main__':

@@ -9,11 +9,11 @@
   "bolt": "models/bolt/model-00001-of-00001.safetensors",
   "assistant": "models/assistant/model.safetensors",
   "policy": [
-    48000,
+    33000,
     0,
-    78000,
+    69000,
     1,
-    72000,
+    60000,
     4,
     0
   ]
