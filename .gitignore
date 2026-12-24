@@ -15,3 +15,6 @@ results/
 config.json
 /models/
 /f80/src/fenix_gpu/fenix.cubin
+
+/f94/cuda/src/fenix_gpu/*.cubin
+/f94/models/

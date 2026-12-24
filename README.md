@@ -1,57 +1,75 @@
-# Fénix F80 · Gemma 4 E2B
+# Fénix F94 · Nemotron 3.5 Bolt E4B
 
-Motor experimental CUDA para Jetson Orin Nano SM87. F80 usa 35 capas en GPU y un asistente MTP para proponer tokens que Gemma verifica. La versión original registró 63,02 tokens/s en tres rondas de siete consultas habituales. La velocidad depende del texto, la temperatura y la carga. La edición con configuración centralizada aún no tiene una medición propia.
+**≈29 tokens/s de media observada en chat** en Jetson Orin Nano Super SM87. Estimación de uso comunicada por el usuario. La tasa depende del texto, la temperatura y la longitud. La referencia de laboratorio y las mediciones web se indican por separado.
 
-## Preparación en la Jetson
+Esta rama contiene el [chat F94 para Nemotron](f94/) y mantiene [Gemma F80](GEMMA-F80.md) como aplicación independiente. Ejecuta solo un motor a la vez. El código propio se distribuye bajo [MIT](LICENSE). Los modelos y el tokenizador se obtienen por separado bajo sus condiciones correspondientes.
 
-Necesitas Linux, Python 3.10 o posterior con venv, el controlador CUDA compatible con SM87 y NVRTC 13 con sus bibliotecas auxiliares. Reserva memoria suficiente para la GPU compartida. El arranque comprueba que haya al menos 2.550.000 KiB disponibles y puede necesitar más durante la carga.
+## Qué hace F94
 
-Desde la raíz de esta rama ejecuta
+Las 42 capas y la proyección de salida se ejecutan en CUDA. Al cargar, el motor convierte las matrices densas de BF16 a INT4 en grupos de 32. Las tablas de entrada se leen por filas bajo demanda. El asistente Gemma E4B propone hasta tres tokens y Bolt verifica cada posición en orden causal. Se descarta el sufijo desde el primer desacuerdo. La entrada se procesa en grupos de cuatro posiciones. La selección de kernels por forma y ancho se conserva en [tuned.json](f94/cuda/tuned.json).
 
-```bash
+## Instalación
+
+Probado en Linux ARM64, Jetson SM87 con 8 GB de memoria compartida, Python 3.12, controlador CUDA y NVRTC 13.2. Reserva al menos 18 GB en disco y unos 5 GiB disponibles en memoria antes de cargar. El motor comprueba la memoria y la temperatura. El primer arranque puede tardar más de un minuto.
+
+Desde la raíz del repositorio ejecuta estos comandos.
+
+~~~bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install tokenizers
-cp -n config.example.json config.json
-```
+python -m pip install tokenizers==0.22.2
+mkdir -p models/bolt models/assistant models/checkpoint
+cp -n f94/config.example.json f94/config.json
+~~~
 
-Edita únicamente **config.json** para los ajustes generales. Git ignora este archivo y la carpeta models. La [plantilla](config.example.json) contiene valores de ejemplo. Usa JSON sin comentarios, con todas las claves y números sin comillas. Las rutas relativas parten de la carpeta del JSON. También puedes usar rutas absolutas o ~.
+Coloca los siguientes archivos en las rutas indicadas o ajusta las rutas en el JSON local.
 
-## Opciones
-
-| Clave | Valor inicial o significado |
+| Fuente | Archivo relativo a la raíz |
 |---|---|
-| weights | Archivo model.safetensors preparado para Fénix en formato QAT INT4-G32 de Gemma 4 E2B. Un GGUF genérico no sirve como modelo principal. |
-| checkpoint | Carpeta con config.json del modelo, tokenizer.json y generation_config.json del mismo checkpoint. Este config.json interno describe la arquitectura y se conserva intacto. |
-| mtp | Archivo GGUF del asistente Gemma 4 E2B MTP Q8_0 compatible. |
-| aux | Carpeta con masked_embedding.centroids.weight.raw de 1.048.576 bytes y masked_embedding.token_ordering.raw de 2.097.152 bytes del mismo asistente. |
-| nvrtc | Nombre de biblioteca libnvrtc.so.13 o ruta absoluta a la biblioteca del compilador. |
-| port | 8755 por defecto. Entero entre 1024 y 65535. El servicio escucha exclusivamente en 127.0.0.1. |
-| context | Máximo de entrada con plantilla e historial, entre 1 y 512 tokens. El motor puede omitir turnos antiguos. |
-| max_tokens | Tope de respuesta entre 1 y 512. El modelo puede terminar antes. |
-| default_tokens | 256 por defecto. Debe estar entre 1 y max_tokens. Se aplica al selector web y a solicitudes sin límite explícito. |
-| max_body_bytes | De 1 a 24000 bytes para todo el JSON de la solicitud. Un valor bajo puede rechazar mensajes válidos. |
+| [NVIDIA Bolt E4B BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16/tree/45cdd367821cb229f1484dfa665954f738f710dc) | models/bolt/model-00001-of-00001.safetensors |
+| [Asistente Gemma 4 E4B](https://huggingface.co/google/gemma-4-E4B-it-assistant/tree/8d0031ea8c2109e2b1e86bb9368a4539b537f80a) | models/assistant/model.safetensors |
+| [Tokenizador Gemma 4 E2B usado por el chat](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-unquantized) | models/checkpoint/tokenizer.json |
 
-Los pesos, el asistente, sus tablas y el tokenizer se obtienen por separado bajo sus licencias. Esta rama requiere los artefactos ya preparados. No incluye un conversor de modelos. La licencia [MIT](LICENSE) cubre el código del proyecto.
+Los archivos de pesos deben corresponder a esas revisiones. Los tamaños esperados son 15.882.494.698 y 159.138.208 bytes. El motor de texto usa KV compartida y no carga las torres de imagen o audio. El tokenizador E2B solo proporciona la plantilla y el vocabulario. No necesitas cargar los pesos E2B.
 
-## Compilar y ejecutar
+~~~bash
+python f94/settings.py
+python f94/cuda/src/fenix_gpu/build.py
+python f94/chat_server.py
+~~~
 
-```bash
-python fenix.py build
-python fenix.py check
-python fenix.py run
-```
+Abre [el chat local](http://127.0.0.1:8755/) y comprueba [el estado](http://127.0.0.1:8755/health). Debe indicar Fénix F94 y nemotron. Para detenerlo usa Ctrl+C. El servidor escucha únicamente en loopback. No lo expongas a Internet. Al cambiar de versión recarga la página antes de enviar mensajes.
 
-1. **build** compila f80/src/fenix_gpu/fenix.cu para SM87. Se ejecuta una vez. Si vas a recompilar, conserva una copia del fenix.cubin anterior y muévelo fuera de esa carpeta. El compilador evita sobrescribirlo. Mantén quiet512/projection-variants.cubin en su ubicación original.
-2. **check** valida las opciones, la presencia de archivos y los tamaños de las dos tablas auxiliares. La compatibilidad de tensores y la GPU se comprueban durante la ejecución.
-3. **run** carga el motor y abre el servidor. Visita [el chat local](http://127.0.0.1:8755/) y envía un mensaje corto. Comprueba [el estado](http://127.0.0.1:8755/health) para ver el contexto, el límite de salida y si está ocupado. Ajusta las URL si cambiaste port.
+Si falta libnvrtc.so.13, configura FENIX_NVRTC con la ruta a la biblioteca y LD_LIBRARY_PATH con la carpeta de sus dependencias antes de compilar. La compilación crea bolt93b.cubin junto a bolt93.cu. F94 conserva los kernels de F93. El compilador no sobrescribe el binario existente. Antes de recompilar, guarda el anterior con otro nombre.
 
-El servidor lee la configuración al arrancar. En una sesión local propia, detén el proceso con Ctrl+C antes de volver a iniciarlo. Para revertir cambios recupera tu copia de config.json y el binario compatible. La política MTP, las dimensiones del modelo, la GPU objetivo y las protecciones térmicas están fijadas en el código.
+## Configuración
 
-## Diagnóstico
+Edita únicamente [f94/config.json](f94/config.example.json) a partir de la plantilla. Git ignora esa copia y los modelos. Las rutas relativas se resuelven desde f94. Los campos bolt, assistant y tokenizer apuntan a archivos locales. El campo port fija el puerto local. Los límites de esta edición son 4096 tokens de entrada y 2048 de respuesta, con 1024 de salida por defecto.
 
-- Si falta config.json, crea la copia de la plantilla en la raíz. Si falla una clave, compara su tipo y rango con la tabla.
-- Si NVRTC no carga, revisa nvrtc y la ruta de búsqueda de las bibliotecas CUDA.
-- Si falta memoria, comprueba free -h y los demás motores cargados. No desactives las protecciones.
-- Si el puerto está ocupado, selecciona otro en config.json. Si el chat devuelve 403, vuelve a abrir la página del mismo origen para renovar la sesión.
-- Si una solicitud supera el límite de bytes o tokens, acorta el historial o el mensaje. Para medir velocidad compara respuestas de longitud similar y separa el tiempo al primer token.
+El arreglo policy contiene siete enteros en este orden.
+
+| Posición | Valor | Función |
+|---|---:|---|
+| 1 | 48000 | Confianza mínima de la propuesta |
+| 2 | 0 | Desplazamiento de posición del asistente, 0 o 1 |
+| 3 | 78000 | Umbral para intentar una tercera propuesta |
+| 4 | 1 | Selección de kernels por forma, mantener en 1 |
+| 5 | 72000 | Umbral para intentar una segunda propuesta |
+| 6 | 4 | Ancho de entrada, 1 reproduce la preparación de F93 |
+| 7 | 0 | Búsqueda experimental de secuencias repetidas, 1 la activa |
+
+Las confianzas se expresan en unidades de 1/100000 sobre 4096 candidatos. Son estimaciones del asistente. El modelo principal siempre verifica las propuestas.
+
+## Resultados y alcance
+
+| Ensayo en la Jetson | Resultado |
+|---|---:|
+| Media aproximada comunicada en uso interactivo | 29 tokens/s |
+| F93 y F94 sobre diez respuestas por perfil | 31,62 y 32,14 tokens/s |
+| Tiempo medio al primer token, F93 y F94 | 439 y 226 ms |
+| F94 web, cuento de 128 tokens | 27,37 tokens/s |
+| F94 web, explicación de 512 tokens | 25,77 tokens/s |
+
+La tasa agregada divide la suma de los intervalos entre tokens por el tiempo de generación tras el primer token. La mejora principal es la reducción de espera inicial del 48,5 %. Los 1215 identificadores de salida coincidieron entre perfiles. Esa prueba no demuestra equivalencia con BF16 ni mide exactitud factual.
+
+Estas cifras corresponden al despliegue original. En la edición portátil de Nemotron se verificaron la sintaxis, los marcadores del tokenizador, cuatro plantillas y flujos reproducidos, y la recompilación idéntica del binario CUDA. Falta una prueba completa de generación con esta copia independiente. No se incluyen registros de conversaciones, credenciales ni pesos.

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>Fénix · Chat local</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--bg:#101216;--muted:#a1a5b1;--line:#30343c;--hot:#ff9b64}
+body{margin:0;background:var(--bg);color:#f4f3f0;font:15px/1.55 "Segoe UI",system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
+button,textarea,select{font:inherit;color:inherit}button,select{cursor:pointer}button{border:0;background:none;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+button:hover,select:hover{background:#292c33}button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible{outline:2px solid var(--hot)}
+svg{width:20px;height:20px;flex:none;vertical-align:middle}
+header,.bar,.brand,.status,.row{display:flex;align-items:center}header{padding:16px 4%;border-bottom:1px solid #252830;gap:20px}
+.brand{font-size:19px;letter-spacing:-.5px;font-weight:650;gap:9px}.brand svg{width:29px;height:33px}.brand span{font-weight:400;color:#acafba}
+.status{color:#bdc4c9;font-size:13px;gap:8px;margin-left:auto}.status:before{content:"";width:7px;height:7px;border-radius:50%;background:#f7bc67}.status.ok:before{background:#71dfaf;box-shadow:0 0 10px #6ee8a14a}
+#clear,.option{border:1px solid var(--line);padding:8px 13px;border-radius:11px;font-size:14px}
+main{overflow-y:auto;flex:1;min-height:0;scrollbar-color:#393d45 transparent;display:flex;flex-direction:column}
+.wrap{width:min(800px,92%);margin-inline:auto}
+#empty{text-align:center;margin:auto;padding:30px 0}
+#empty>.mark{width:88px;height:94px;filter:drop-shadow(0 0 34px #ff77443d)}
+h1{margin:12px 0 8px;font-size:clamp(28px,4vw,42px);font-weight:570;line-height:1.2;letter-spacing:-1.4px}
+.subtitle{color:var(--muted);margin:0 0 30px}
+.options{display:flex;justify-content:center;flex-wrap:wrap;gap:9px}.option{background:#191c22;padding:11px 15px;color:#e4e4e9}.option svg{color:var(--hot);width:17px}
+#feed{padding:22px 0 5px}#feed:empty{display:none}
+article{padding:8px 0 25px;overflow-wrap:anywhere;white-space:pre-wrap;font-size:16px;line-height:1.65}
+article.user{margin:6px 0 23px auto;background:#262b34;border-radius:19px 19px 4px 19px;width:fit-content;max-width:86%;padding:11px 17px}
+.by{font-size:14px;font-weight:650;margin:0 0 9px;display:flex;align-items:center;gap:8px}.by svg{width:22px;height:25px}
+.meta{display:flex;gap:12px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:11px}.meta strong{color:#86dfbd;font-weight:550}
+.copy{padding:3px 7px;border-radius:7px;color:#c6cad2}.copy svg{width:15px;height:15px}
+footer{padding-top:10px;padding-bottom:max(14px,env(safe-area-inset-bottom))}
+form{background:#1c1f25;border:1px solid #393c46;box-shadow:0 10px 40px #0002;border-radius:21px;padding:13px 14px 11px}form:focus-within{border-color:#807068}
+textarea{color:#fafafa;display:block;resize:none;background:none;border:none;outline:none;width:100%;min-height:48px;max-height:21dvh;font-size:16px;padding:2px 5px;line-height:1.5}textarea::placeholder{color:#999eaa}
+.bar{justify-content:space-between;gap:8px}.row{color:var(--muted);font-size:13px;gap:5px}select{background:#20232a;padding:5px 7px;border:0;border-radius:8px;color:#e1e3e8}
+#send{background:var(--hot);border-radius:13px;color:#221610;width:41px;height:41px}#send:hover{background:#ffb489}#send.stop{background:#faf6ec}
+#foot{text-align:center;font-size:12px;color:#989da8;margin-top:10px}#notice{font-size:13px;color:#ffb98e;margin:0 0 6px;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:600px){header{gap:10px;padding:12px 4%}.brand{font-size:17px}.brand span,#clear span{display:none}#clear{padding:8px}.subtitle{font-size:13px;margin-bottom:18px}#empty>.mark{width:65px;height:68px}#empty{padding:20px 0}.option{font-size:13px;padding:8px 10px}.options{gap:7px}#foot{font-size:11px}article{font-size:15px}footer{padding-bottom:10px}.row{font-size:12px}}
+.modelrow{display:flex;align-items:center;justify-content:space-between;font-size:13px;color:#a5adba;margin-bottom:7px;gap:5px;flex-wrap:wrap}.modelrow select{font-size:14px} @media(max-width:440px){.modelrow{font-size:11px}.modelrow select{font-size:12px}}
+</style>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true"><defs>
+<linearGradient id="fire" x2="0.25" y2="1"><stop stop-color="#ffcf8d"/><stop offset=".55" stop-color="#ff8754"/><stop offset="1" stop-color="#eb4b37"/></linearGradient>
+<symbol id="bird" viewBox="0 0 90 96"><g fill="url(#fire)"><path d="M44 91C43 67 8 65 7 33c7 13 20 17 29 26C27 40 4 41 3 6c12 18 34 17 40 44 2-17 16-21 8-35 14 9 13 22 4 36C68 37 79 39 87 17c2 34-34 35-36 59l-1 8z"/><path d="M30 15c14 6 19 12 14 25-2-11-11-11-14-25M55 83c2-18 18-19 24-31-1 20-17 22-24 31"/></g></symbol></defs></svg>
+<header><div class="brand"><svg><use href="#bird"/></svg>Fénix <span>/ Ampere</span></div><div class="status" id="state">Conectando</div><button id="clear" aria-label="Nuevo chat"><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M12 4v16M4 12h16"/></svg><span>Nuevo chat</span></button></header>
+<main id="scroll">
+<section class="wrap" id="empty"><svg class="mark"><use href="#bird"/></svg><h1>¿Qué quieres probar?</h1><p class="subtitle">Jetson Orin Nano Super</p>
+<div class="options">
+<button class="option" data-q="Explícame cómo funciona una GPU con un ejemplo sencillo."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3M9 9h6v6H9z"/></svg>Explica una GPU</button>
+<button class="option" data-q="Escribe un cuento sobre el mar."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4q5-1 9 2 4-3 9-2v15q-5-1-9 2-4-3-9-2zM12 6v15"/></svg>Escribe un cuento</button>
+<button class="option" data-q="Escribe una función en Python para ordenar una lista de palabras por longitud. Incluye un ejemplo."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18"/></svg>Prueba Python</button>
+</div></section>
+<section class="wrap" id="feed" aria-live="polite"></section></main>
+<footer class="wrap"><div class="modelrow"><select id="model" aria-label="Modelo"><option value="nemotron">Nemotron 3.5 Bolt E4B</option></select><span id="backend">F94 CUDA · 42 capas · MTP</span></div><div role="status" id="notice"></div><form id="chat"><textarea id="msg" rows="1" aria-label="Mensaje" placeholder="Escribe un mensaje…" maxlength="32768"></textarea><div class="bar"><label class="row">Máximo por respuesta <select id="limit"><option>32</option><option>64</option><option>128</option><option>256</option><option>512</option><option selected>1024</option><option>2048</option></select> tokens</label><button id="send" aria-label="Enviar" title="Enviar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div></form>
+<div id="foot">__MOTOR__ · 4096 de entrada · hasta 2048 de salida</div></footer>
+<script nonce="__FENIX_NONCE__">
+const $=id=>document.getElementById(id),msg=$('msg'),feed=$('feed'),scrollbox=$('scroll'),send=$('send'),arrow=send.innerHTML,gate=document.currentScript.nonce;
+let historyMsgs=[],request=null,online=false;
+function update(){msg.style.height='auto';msg.style.height=msg.scrollHeight+'px';send.disabled=!request&&(!msg.value.trim()||!online)}
+function busy(on){$('model').disabled=on;$('limit').disabled=$('clear').disabled=on;send.classList.toggle('stop',on);send.title=on?'Detener':'Enviar';send.setAttribute('aria-label',send.title);send.innerHTML=on?'<svg viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" fill="currentColor" rx="2"/></svg>':arrow;$('state').textContent=on?'Generando…':'GPU conectada';update()}
+function bottom(){scrollbox.scrollTop=scrollbox.scrollHeight}
+function add(parent,tag,txt,cls){const el=document.createElement(tag);el.textContent=txt;el.className=cls||'';parent.append(el);return el}
+async function health(){if(request)return;try{const r=await fetch('/health',{cache:'no-store'});online=r.ok&&(await r.json()).context===4096}catch{online=false}if(!request){$('state').textContent=online?'GPU conectada':'Sin conexión';$('state').classList.toggle('ok',online);update()}}
+health();setInterval(health,12000);
+msg.oninput=update;msg.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){e.preventDefault();if(!request)$('chat').requestSubmit()}};
+$('clear').onclick=()=>{historyMsgs=[];feed.replaceChildren();$('empty').hidden=false;$('notice').textContent=msg.value='';update();msg.focus()};
+document.querySelectorAll('.option').forEach(b=>b.onclick=()=>{msg.value=b.dataset.q;update();if(online)$('chat').requestSubmit();else msg.focus()});
+$('chat').onsubmit=async e=>{
+e.preventDefault();if(request){request.abort();return}
+const q=msg.value.trim();if(!q||!online)return;
+$('empty').hidden=true;$('notice').textContent=msg.value='';request=new AbortController;busy(true);
+const mine=add(feed,'article',q,'user'),a=add(feed,'article','');add(a,'div','','by').innerHTML='<svg><use href="#bird"/></svg> Fénix · '+$('model').selectedOptions[0].textContent;
+const answer=add(a,'div','Procesando…'),meta=add(a,'div','','meta');bottom();
+let text='',done=false,omitted=0,stop=false;
+const messages=[...historyMsgs.slice(-64),{role:'user',content:q}];
+try{
+const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Fenix-Session':gate},body:JSON.stringify({model:$('model').value,messages,max_tokens:Number($('limit').value)}),signal:request.signal});
+if(!res.ok)throw Error((await res.json()).error||'Error de conexión');
+const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();let buffer='';
+while(true){const part=await reader.read();if(part.done)break;buffer+=part.value;let rows=buffer.split('\n');buffer=rows.pop();
+for(const row of rows){if(!row)continue;const data=JSON.parse(row),follow=scrollbox.scrollHeight-scrollbox.scrollTop-scrollbox.clientHeight<95;
+if(data.type==='error')throw Error(data.text);
+if(data.type==='loading')answer.textContent='Cargando el modelo en GPU…';if(data.type==='start'){omitted=data.omitted;answer.textContent='Procesando…'}
+if(data.type==='text'){text=data.text;answer.textContent=text}
+if(data.type==='done'){done=true;if(data.tps)add(meta,'strong',data.tps.toLocaleString('es-ES')+' tokens/s');add(meta,'span',data.tokens+' tokens · '+data.seconds.toLocaleString('es-ES')+' s');if(data.finish==='length')add(meta,'span','Límite alcanzado');if(omitted||historyMsgs.length>64)add(meta,'span','Se omitieron turnos anteriores');if(!text)answer.textContent='Sin texto de salida. Prueba con más tokens.'}
+if(follow)bottom()}}
+if(!done)throw Error('La conexión se interrumpió.');
+}catch(err){stop=err.name==='AbortError';if(text||stop){if(!text)answer.textContent='';add(meta,'span',stop?'Respuesta detenida':'Respuesta interrumpida')}else{mine.remove();a.remove();$('empty').hidden=!!feed.children.length;if(!msg.value)msg.value=q;$('notice').textContent=err.message}}
+finally{if(text){historyMsgs=[...messages.slice(2*omitted),{role:'assistant',content:text}];const copy=add(meta,'button','Copiar','copy');copy.onclick=async()=>{try{await navigator.clipboard.writeText(text);copy.textContent='Copiado';setTimeout(()=>copy.textContent='Copiar',1300)}catch{copy.textContent='Selecciona el texto'}}}request=null;busy(false);if(matchMedia('(pointer:fine)').matches)msg.focus();if(!done)health()}
+}
+</script></html>
