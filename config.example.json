@@ -5,8 +5,16 @@
   "aux": "models",
   "nvrtc": "libnvrtc.so.13",
   "port": 8755,
-  "context": 512,
-  "max_tokens": 512,
-  "default_tokens": 256,
-  "max_body_bytes": 24000
+  "default_model": "nemotron",
+  "bolt": "models/bolt/model-00001-of-00001.safetensors",
+  "assistant": "models/assistant/model.safetensors",
+  "policy": [
+    48000,
+    0,
+    78000,
+    1,
+    72000,
+    4,
+    0
+  ]
 }

@@ -1,69 +1,44 @@
-"""Inicio y validación de F80."""
+"""Fénix F100. Un servidor local y un único trabajador CUDA a la vez."""
 import argparse
-import json
 import os
 import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent
-APP = ROOT / "f80"
-
-
-def load(file):
-    settings = json.loads(file.read_text(encoding="utf-8-sig"))
-    template = json.loads((ROOT / "config.example.json").read_text())
-    if not isinstance(settings, dict) or settings.keys() != template.keys():
-        raise ValueError("Revisa las claves de config.example.json")
-    for key, sample in template.items():
-        value = settings[key]
-        if type(value) != type(sample) or (isinstance(value, str) and not value.strip()):
-            raise ValueError(key)
-    for key, low, high in [
-        ("port", 1024, 65535), ("context", 1, 512),
-        ("max_tokens", 1, 512), ("default_tokens", 1, settings["max_tokens"]),
-        ("max_body_bytes", 1, 24000)
-    ]:
-        if not low <= settings[key] <= high:
-            raise ValueError(f"{key} fuera de {low}..{high}")
-    for key in ("weights", "checkpoint", "mtp", "aux"):
-        settings[key] = (file.parent / Path(settings[key]).expanduser()).resolve()
-    return settings
-
+from http.server import ThreadingHTTPServer
+from core.settings import ROOT, CFG, MODELS, check
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["check", "build", "run"])
-    args = parser.parse_args()
-    cfg = load(ROOT / "config.json")
-    sys.path.insert(0, str(APP))
-    os.environ["FENIX_NVRTC"] = cfg["nvrtc"]
-    folder = APP / "src/fenix_gpu"
-    if args.action == "build":
-        from src.fenix_gpu.build import compile_cuda
-        compile_cuda(folder / "fenix.cu", folder / "fenix.cubin")
+    p=argparse.ArgumentParser()
+    p.add_argument("action",choices=["build","check","run"])
+    p.add_argument("--model",choices=list(MODELS))
+    args=p.parse_args()
+    names=[args.model] if args.model else list(MODELS)
+    if args.action=="build":
+        from core.build import compile_cuda
+        os.environ['FENIX_NVRTC']=CFG['nvrtc']
+        for name in names:
+            folder=ROOT/"engines"/MODELS[name]/"src/fenix_gpu"
+            gemma=name=="gemma"
+            compile_cuda(folder/("fenix.cu" if gemma else "bolt93.cu"),
+                         folder/("fenix.cubin" if gemma else "bolt93b.cubin"),not gemma)
         return
-    files = {cfg["weights"]: None, cfg["mtp"]: None,
-             ROOT / "quiet512/projection-variants.cubin": None,
-             folder / "fenix.cubin": None,
-             cfg["aux"] / "masked_embedding.centroids.weight.raw": 1048576,
-             cfg["aux"] / "masked_embedding.token_ordering.raw": 2097152}
-    for name in ("config.json", "tokenizer.json", "generation_config.json"):
-        files[cfg["checkpoint"] / name] = None
-    for path, size in files.items():
-        if not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"Falta o está vacío {path.name}")
-        if size and path.stat().st_size != size:
-            raise ValueError(f"Tamaño incorrecto de {path.name}")
-    if args.action == "check":
-        print("Configuración y archivos presentes")
+    if args.action=="check":
+        for name in names:
+            check(name)
+            print(name,"archivos presentes")
         return
-    os.environ["FENIX_AUX"] = str(cfg["aux"])
-    import chat_server
-    chat_server.main(cfg)
-
-
-if __name__ == "__main__":
+    if args.model:
+        CFG["default_model"]=args.model
+    os.environ["CUDA_CACHE_DISABLE"]="1"
+    from api.server import make_handler
+    from core.router import Router
+    router=Router()
+    port=CFG["port"]
     try:
-        main()
-    except (OSError, ValueError) as err:
-        sys.exit(str(err))
+        router.select(CFG["default_model"])
+        with ThreadingHTTPServer(("127.0.0.1",port),make_handler(router,port)) as server:
+            print(f"Fénix F100 · http://127.0.0.1:{port}",flush=True)
+            server.serve_forever()
+    finally:
+        router.close()
+
+if __name__=="__main__":
+    main()
