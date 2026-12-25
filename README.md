@@ -28,8 +28,8 @@ Edita únicamente **config.json** para los ajustes generales. Git ignora este ar
 | nvrtc | Nombre de biblioteca libnvrtc.so.13 o ruta absoluta a la biblioteca del compilador. |
 | port | 8755 por defecto. Entero entre 1024 y 65535. El servicio escucha exclusivamente en 127.0.0.1. |
 | context | Máximo de entrada con plantilla e historial, entre 1 y 512 tokens. El motor puede omitir turnos antiguos. |
-| max_tokens | Tope de respuesta entre 1 y 512. El modelo puede terminar antes. |
-| default_tokens | 256 por defecto. Debe estar entre 1 y max_tokens. Se aplica al selector web y a solicitudes sin límite explícito. |
+| max_tokens | Mayor opción numérica del menú, entre 1 y 512. Sin límite utiliza el espacio libre de 2048 tokens combinados. |
+| default_tokens | Opción numérica adicional entre 1 y max_tokens. La opción inicial es Sin límite. Omite max_tokens o envía null en la API para usarla. |
 | max_body_bytes | De 1 a 24000 bytes para todo el JSON de la solicitud. Un valor bajo puede rechazar mensajes válidos. |
 
 Los pesos, el asistente, sus tablas y el tokenizer se obtienen por separado bajo sus licencias. Esta rama requiere los artefactos ya preparados. No incluye un conversor de modelos. La licencia [MIT](LICENSE) cubre el código del proyecto.

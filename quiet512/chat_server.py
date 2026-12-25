@@ -51,13 +51,13 @@ class Engine:
     def prepare(self, payload):
         try:
             messages = payload["messages"]
-            steps = payload.get("max_tokens", 24)
+            steps = payload.get("max_tokens")
         except (KeyError, TypeError, AttributeError):
             raise ChatInput("Falta el mensaje")
         if not isinstance(messages, list) or not 1 <= len(messages) <= 11 or len(messages) % 2 == 0:
             raise ChatInput("La conversación debe terminar con un mensaje tuyo")
-        if type(steps) is not int or not 1 <= steps <= LIMIT:
-            raise ChatInput(f"El límite de respuesta debe estar entre 1 y {LIMIT}")
+        if steps is not None and (type(steps) is not int or steps<1):
+            raise ChatInput("Elige un número positivo o sin límite")
         parts = []
         for i, x in enumerate(messages):
             role = "user" if i % 2 == 0 else "assistant"
@@ -76,7 +76,7 @@ class Engine:
             ids = self.tokenizer.encode("<bos>" + "".join(parts) + "<|turn>model\n",
                                         add_special_tokens=False).ids
             if len(ids) <= CONTEXT:
-                return ids, steps, omitted
+                return ids, min(steps or 2048,2048-len(ids)), omitted
             if len(parts) == 1:
                 raise ChatInput(f"El mensaje ocupa {len(ids)} tokens con la plantilla; el límite es {CONTEXT}. Acórtalo.")
             parts = parts[2:]
@@ -142,7 +142,7 @@ def make_handler(engine, port):
                 self.page_response()
             elif self.path == "/health":
                 self.json_response(200,{"model":"Gemma 4 E2B QAT","backend":"Fénix 35 · SM87",
-                                        "context":CONTEXT,"max_tokens":LIMIT,"busy":engine.lock.locked()})
+                                        "context":CONTEXT,"max_tokens":None,"total_context":2048,"busy":engine.lock.locked()})
             else:
                 self.json_response(404,{"error":"No existe"})
         def page_response(self):
