@@ -36,8 +36,8 @@ def make_handler(engine, port):
             if self.path == "/":
                 self.page_response()
             elif self.path == "/health":
-                self.json_response(200,{"model":engine.active if engine.proc and engine.proc.poll() is None else None,"backend":"Fénix "+LABEL,"models":list(MODELS),"default_tokens":1024,
-                                        "context":CONTEXT,"max_tokens":LIMIT,"busy":engine.lock.locked()})
+                self.json_response(200,{"model":engine.active if engine.proc and engine.proc.poll() is None else None,"backend":"Fénix "+LABEL,"models":list(MODELS),"default_tokens":None,"total_context":6144,
+                                        "context":CONTEXT,"max_tokens":None,"busy":engine.lock.locked()})
             else:
                 self.json_response(404,{"error":"No existe"})
         def page_response(self):

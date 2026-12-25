@@ -12,8 +12,8 @@ L=35
 A=256
 PLE=A*L
 MAX_INPUT=4096
-MAX_OUTPUT=2048
-MAX_CONTEXT=MAX_INPUT+MAX_OUTPUT
+MAX_CONTEXT=6144
+MAX_OUTPUT=MAX_CONTEXT-1
 
 def validate(w):
     p=Path(os.environ['FENIX_CHECKPOINT'])/'config.json'
@@ -283,7 +283,7 @@ def tokens(g,w,args):
     ids=list(args.ids)
     if not 1<=len(ids)<=MAX_INPUT or any(not 0<=i<262144 for i in ids):
         raise ValueError('Entre 1 y 4096 IDs válidos')
-    if not 1<=args.pasos<=MAX_OUTPUT:raise ValueError('Entre 1 y 2048 pasos')
+    if not 1<=args.pasos<=MAX_CONTEXT-len(args.ids):raise ValueError('Salida fuera del contexto disponible')
     layout='base' if args.base else 'vec'
     w.lookahead=not (args.base or args.contrastar or args.por_pares)
     pos=0

@@ -1,5 +1,5 @@
 CONTEXT=4096
-LIMIT=2048
+LIMIT=6144
 class ChatInput(ValueError):
     pass
 
@@ -7,13 +7,13 @@ class Engine:
     def prepare(self, payload):
         try:
             messages = payload["messages"]
-            steps = payload.get("max_tokens", 1024)
+            steps = payload.get("max_tokens")
         except (KeyError, TypeError, AttributeError):
             raise ChatInput("Falta el mensaje")
         if not isinstance(messages, list) or not 1 <= len(messages) <= 65 or len(messages) % 2 == 0:
             raise ChatInput("La conversación debe terminar con un mensaje tuyo")
-        if type(steps) is not int or not 1 <= steps <= LIMIT:
-            raise ChatInput(f"El límite de respuesta debe estar entre 1 y {LIMIT}")
+        if steps is not None and (type(steps) is not int or steps<1):
+            raise ChatInput("Elige un número positivo o sin límite")
         parts = []
         for i, x in enumerate(messages):
             role = "user" if i % 2 == 0 else "assistant"

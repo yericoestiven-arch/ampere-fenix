@@ -51,7 +51,7 @@ python fenix.py run --model gemma
 - `build` compila en la Jetson y evita sobrescribir archivos existentes. Si cambias el código CUDA, guarda antes una copia de los binarios generados y muévelos fuera de la carpeta de compilación.
 - `check` comprueba la presencia y algunos tamaños. No carga los modelos. Sin `--model`, comprueba ambos.
 - `run --model nemotron` selecciona el modelo inicial. Si ambos están preparados, el selector cambia de motor al enviar el siguiente mensaje. Durante la carga hay una pausa. El historial visible se mantiene.
-- La entrada admite 4096 tokens y la respuesta hasta 2048, con 1024 por defecto. Las conversaciones largas pueden perder los turnos más antiguos.
+- Gemma y Nemotron admiten 4096 tokens de entrada. Sin límite es la opción inicial. Omite `max_tokens` o envía `null` para usar el espacio restante de 6144 tokens combinados. Un entero positivo permite acortar la salida. Las conversaciones largas pueden perder los turnos más antiguos.
 - Si falta NVRTC, comprueba la ruta `nvrtc` y que el cargador encuentre sus bibliotecas auxiliares mediante `LD_LIBRARY_PATH`. Si se activa la protección térmica o de memoria, deja enfriar la placa o libera recursos antes de reintentar.
 - Si la web devuelve 403 tras reiniciar, recarga la página. La sesión se renueva al arrancar. El servidor verifica el origen y un identificador de sesión, y solo admite conexiones locales.
 - `GET /health` informa del motor activo. `POST /api/chat` recibe `model`, `messages` y `max_tokens` y devuelve eventos JSON separados por saltos de línea. [smoke.py](../benchmarks/smoke.py) ilustra la solicitud con cabeceras de sesión y cambia temporalmente el modelo residente. Ejecuta esa prueba solo si ambos están instalados y el chat está libre.

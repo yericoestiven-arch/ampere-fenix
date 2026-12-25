@@ -62,6 +62,8 @@ class Router:
         cfg=types.SimpleNamespace(tokenizer=self.tokenizer,forbidden=self.forbidden)
         ids,n,omit=Engine.prepare(cfg,dict(messages=messages,max_tokens=n))
         if name=='nemotron' and ids[:1]==[2]:ids=ids[1:]
+        available=6144-len(ids)
+        n=min(n or available,available)
         push(dict(type='start',tokens=len(ids),omitted=omit))
         self.proc.stdin.write(json.dumps([ids,n])+'\n')
         self.proc.stdin.flush()
@@ -72,6 +74,7 @@ class Router:
         for line in self.proc.stdout:
             msg=json.loads(line)
             if msg['type']=='done':
+                if msg.get('finish')=='length' and n==available:msg['finish']='context'
                 push(msg)
                 return
             if msg['type']=='text':
