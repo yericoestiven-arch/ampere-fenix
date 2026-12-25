@@ -183,7 +183,7 @@ def run(g):
    threshold,offset,fourth,compact,second,chunk,lookup=data[2] if lab else settings
    tried=accepted=thirds=hits=0
    if lab:tags[:]=[-1]*512
-   if not (1<=len(prompt)<=4096 and 1<=n<=2048):raise ValueError('Límites')
+   if not (1<=len(prompt)<=4096 and 1<=n<=cap-len(prompt)):raise ValueError('Límites')
    begin=time.perf_counter()
    for pos in range(0,len(prompt)-1,chunk):
     if pos%32==0:guard(650000)

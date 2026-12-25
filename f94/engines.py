@@ -58,6 +58,7 @@ class Router:
         cfg=types.SimpleNamespace(tokenizer=self.tokenizer,forbidden=self.forbidden)
         ids,n,omit=Engine.prepare(cfg,dict(messages=messages,max_tokens=n))
         if ids[:1]==[2]:ids=ids[1:]
+        n=min(n or 6144,6144-len(ids))
         push(dict(type='start',tokens=len(ids),omitted=omit))
         self.proc.stdin.write(json.dumps([ids,n])+'\n')
         self.proc.stdin.flush()

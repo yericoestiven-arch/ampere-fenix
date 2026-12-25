@@ -48,8 +48,8 @@ textarea{color:#fafafa;display:block;resize:none;background:none;border:none;out
 <button class="option" data-q="Escribe una función en Python para ordenar una lista de palabras por longitud. Incluye un ejemplo."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18"/></svg>Prueba Python</button>
 </div></section>
 <section class="wrap" id="feed" aria-live="polite"></section></main>
-<footer class="wrap"><div class="modelrow"><select id="model" aria-label="Modelo"><option value="nemotron">Nemotron 3.5 Bolt E4B</option></select><span id="backend">F94 CUDA · 42 capas · MTP</span></div><div role="status" id="notice"></div><form id="chat"><textarea id="msg" rows="1" aria-label="Mensaje" placeholder="Escribe un mensaje…" maxlength="32768"></textarea><div class="bar"><label class="row">Máximo por respuesta <select id="limit"><option>32</option><option>64</option><option>128</option><option>256</option><option>512</option><option selected>1024</option><option>2048</option></select> tokens</label><button id="send" aria-label="Enviar" title="Enviar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div></form>
-<div id="foot">__MOTOR__ · 4096 de entrada · hasta 2048 de salida</div></footer>
+<footer class="wrap"><div class="modelrow"><select id="model" aria-label="Modelo"><option value="nemotron">Nemotron 3.5 Bolt E4B</option></select><span id="backend">F94 CUDA · 42 capas · MTP</span></div><div role="status" id="notice"></div><form id="chat"><textarea id="msg" rows="1" aria-label="Mensaje" placeholder="Escribe un mensaje…" maxlength="32768"></textarea><div class="bar"><label class="row">Máximo por respuesta <select id="limit"><option selected value="">Sin límite</option><option>32</option><option>64</option><option>128</option><option>256</option><option>512</option><option>1024</option><option>2048</option></select> tokens</label><button id="send" aria-label="Enviar" title="Enviar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div></form>
+<div id="foot">__MOTOR__ · 4096 de entrada · 6144 en total</div></footer>
 <script nonce="__FENIX_NONCE__">
 const $=id=>document.getElementById(id),msg=$('msg'),feed=$('feed'),scrollbox=$('scroll'),send=$('send'),arrow=send.innerHTML,gate=document.currentScript.nonce;
 let historyMsgs=[],request=null,online=false;
@@ -71,7 +71,7 @@ const answer=add(a,'div','Procesando…'),meta=add(a,'div','','meta');bottom();
 let text='',done=false,omitted=0,stop=false;
 const messages=[...historyMsgs.slice(-64),{role:'user',content:q}];
 try{
-const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Fenix-Session':gate},body:JSON.stringify({model:$('model').value,messages,max_tokens:Number($('limit').value)}),signal:request.signal});
+const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Fenix-Session':gate},body:JSON.stringify({model:$('model').value,messages,max_tokens:Number($('limit').value)||null}),signal:request.signal});
 if(!res.ok)throw Error((await res.json()).error||'Error de conexión');
 const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();let buffer='';
 while(true){const part=await reader.read();if(part.done)break;buffer+=part.value;let rows=buffer.split('\n');buffer=rows.pop();
@@ -79,7 +79,7 @@ for(const row of rows){if(!row)continue;const data=JSON.parse(row),follow=scroll
 if(data.type==='error')throw Error(data.text);
 if(data.type==='loading')answer.textContent='Cargando el modelo en GPU…';if(data.type==='start'){omitted=data.omitted;answer.textContent='Procesando…'}
 if(data.type==='text'){text=data.text;answer.textContent=text}
-if(data.type==='done'){done=true;if(data.tps)add(meta,'strong',data.tps.toLocaleString('es-ES')+' tokens/s');add(meta,'span',data.tokens+' tokens · '+data.seconds.toLocaleString('es-ES')+' s');if(data.finish==='length')add(meta,'span','Límite alcanzado');if(omitted||historyMsgs.length>64)add(meta,'span','Se omitieron turnos anteriores');if(!text)answer.textContent='Sin texto de salida. Prueba con más tokens.'}
+if(data.type==='done'){done=true;if(data.tps)add(meta,'strong',data.tps.toLocaleString('es-ES')+' tokens/s');add(meta,'span',data.tokens+' tokens · '+data.seconds.toLocaleString('es-ES')+' s');if(data.finish==='length')add(meta,'span','Máximo elegido o contexto completo');if(omitted||historyMsgs.length>64)add(meta,'span','Se omitieron turnos anteriores');if(!text)answer.textContent='Sin texto de salida. Prueba con más tokens.'}
 if(follow)bottom()}}
 if(!done)throw Error('La conexión se interrumpió.');
 }catch(err){stop=err.name==='AbortError';if(text||stop){if(!text)answer.textContent='';add(meta,'span',stop?'Respuesta detenida':'Respuesta interrumpida')}else{mine.remove();a.remove();$('empty').hidden=!!feed.children.length;if(!msg.value)msg.value=q;$('notice').textContent=err.message}}

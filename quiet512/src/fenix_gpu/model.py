@@ -271,7 +271,7 @@ def tokens(g,w,args):
     ids=list(args.ids)
     if not 1<=len(ids)<=512 or any(not 0<=i<262144 for i in ids):
         raise ValueError('Entre 1 y 512 IDs válidos')
-    if not 1<=args.pasos<=512:raise ValueError('Entre 1 y 512 pasos en el laboratorio')
+    if not 1<=args.pasos<=MAX_CONTEXT-len(ids):raise ValueError('Salida fuera del contexto disponible')
     layout='base' if args.base else 'vec'
     w.lookahead=not (args.base or args.contrastar or args.por_pares)
     pos=0

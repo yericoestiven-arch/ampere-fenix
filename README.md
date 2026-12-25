@@ -44,7 +44,7 @@ Si falta libnvrtc.so.13, configura FENIX_NVRTC con la ruta a la biblioteca y LD_
 
 ## Configuración
 
-Edita únicamente [f94/config.json](f94/config.example.json) a partir de la plantilla. Git ignora esa copia y los modelos. Las rutas relativas se resuelven desde f94. Los campos bolt, assistant y tokenizer apuntan a archivos locales. El campo port fija el puerto local. Los límites de esta edición son 4096 tokens de entrada y 2048 de respuesta, con 1024 de salida por defecto.
+Edita únicamente [f94/config.json](f94/config.example.json) a partir de la plantilla. Git ignora esa copia y los modelos. Las rutas relativas se resuelven desde f94. Los campos bolt, assistant y tokenizer apuntan a archivos locales. El campo port fija el puerto local. Hasta 4096 de entrada y 6144 en total. Sin límite usa todo el espacio restante. Omite max_tokens o envía null para activarlo.
 
 El arreglo policy contiene siete enteros en este orden.
 
